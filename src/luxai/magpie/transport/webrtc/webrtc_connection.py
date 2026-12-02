@@ -9,9 +9,8 @@ Architecture overview
   all aiortc operations live there.
 * Signaling (SDP offer/answer + ICE candidates) is exchanged via a
   ``WebRtcSignaler`` — use MQTT, ZMQ, or an HTTP mailbox relay.
-* Role (offer vs answer) is auto-negotiated: both peers broadcast a
-  ``hello`` message; the peer with the lexicographically higher ``peer_id``
-  creates the SDP offer.
+* Explicit ``host`` / ``client`` roles determine offer vs answer. ``mesh``
+  peers use the lexicographically higher ``peer_id`` as the offerer.
 * Media routing on the single ``"magpie"`` data channel uses a lightweight
   envelope: ``{"type": "pub"|"rpc_req"|"rpc_ack"|"rpc_rep", ...}``.
 * ``ImageFrame*`` / ``AudioFrame*`` are sent via native WebRTC media tracks when
@@ -124,6 +123,20 @@ def _filter_remote_sdp_for_relay(sdp: str) -> str:
         if address is None or _is_public_ice_address(address):
             filtered.append(line)
     return "".join(filtered)
+
+
+def _should_create_offer(
+    local_role: str,
+    remote_role: str,
+    local_peer_id: str,
+    remote_peer_id: str,
+) -> bool:
+    """Choose the SDP offerer deterministically for host/client peers."""
+    if local_role == "host" and remote_role == "client":
+        return True
+    if local_role == "client" and remote_role == "host":
+        return False
+    return local_peer_id > remote_peer_id
 
 
 def _ice_gatherers(pc) -> list:
@@ -298,6 +311,7 @@ class _PeerWebRTCConnection:
         peer_id: Optional[str] = None,
         on_state_change: Optional[Callable[[bool], None]] = None,
         loop: Optional[asyncio.AbstractEventLoop] = None,
+        role: str = "mesh",
     ):
         """
         Args:
@@ -325,6 +339,9 @@ class _PeerWebRTCConnection:
         # Session / peer identity
         self._session_id: str = signaler.session_id
         self._peer_id: str = peer_id or get_uinque_id()[:12]
+        if role not in ("mesh", "host", "client"):
+            raise ValueError("role must be 'mesh', 'host', or 'client'")
+        self._role = role
         self._on_state_change = on_state_change
 
         # Media topic lists (from options)
@@ -1459,7 +1476,14 @@ class _PeerWebRTCConnection:
 
             if not self._role_decided:
                 self._role_decided = True
-                if self._peer_id > remote_peer_id:
+                make_offer = _should_create_offer(
+                    self._role,
+                    msg.get("role", "mesh"),
+                    self._peer_id,
+                    remote_peer_id,
+                )
+
+                if make_offer:
                     # We become the offerer
                     Logger.debug(
                         f"WebRTCConnection({self._peer_id}): role = offer"

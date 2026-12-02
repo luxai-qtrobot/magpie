@@ -25,9 +25,19 @@ from luxai.magpie.transport.webrtc import (  # noqa: E402
     WebRTCRpcRequester,
     WebRTCRpcResponder,
 )
+from luxai.magpie.transport.webrtc.webrtc_connection import (  # noqa: E402
+    _should_create_offer,
+)
 from luxai.magpie.tools._webrtc_tools_common import (  # noqa: E402
     build_signaler, http_headers_type,
 )
+
+
+def test_explicit_host_always_offers_and_client_always_answers():
+    assert _should_create_offer("host", "client", "0000", "ffff")
+    assert not _should_create_offer("client", "host", "ffff", "0000")
+    assert _should_create_offer("mesh", "mesh", "ffff", "0000")
+    assert not _should_create_offer("mesh", "mesh", "0000", "ffff")
 
 
 @pytest.fixture

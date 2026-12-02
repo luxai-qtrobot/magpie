@@ -402,7 +402,7 @@ class WebRTCConnection:
                     peer = _PeerWebRTCConnection(
                         adapter, reconnect=False, options=peer_options,
                         peer_id=self._peer_id, on_state_change=self._on_peer_state,
-                        loop=self._loop,
+                        loop=self._loop, role=self._role,
                     )
                     self._peers[remote] = peer
                     self._register_on_peer(peer, remote)
