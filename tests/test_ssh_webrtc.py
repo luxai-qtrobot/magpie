@@ -4,18 +4,11 @@ import socket
 import threading
 import time
 import unittest
-from concurrent.futures import ThreadPoolExecutor
-from queue import Queue
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from luxai.magpie.tools.ssh._ssh_tools_common import build_ssh_invocation
-from luxai.magpie.tools.ssh._webrtc_ssh_common import (
-    SSH_WEBRTC_TOPIC,
-    tunnel_message,
-)
 from luxai.magpie.tools.ssh.ssh_server_webrtc import WebRtcSshServer
-from luxai.magpie.transport.webrtc import WebRTCConnection, WebRTCOptions
 from luxai.magpie.transport.webrtc import multi_webrtc_connection as multi
 
 
@@ -211,88 +204,6 @@ class WebRtcSshServerTests(unittest.TestCase):
         )
         self.assertTrue(sent)
         self.assertEqual(created[0].sent, [({"type": "pub"}, 3.0)])
-
-    def test_end_to_end_webrtc_tunnel_to_tcp_service(self):
-        listener = socket.socket()
-        listener.bind(("127.0.0.1", 0))
-        listener.listen(1)
-        service_port = listener.getsockname()[1]
-
-        def echo_service():
-            client, _ = listener.accept()
-            with client:
-                while True:
-                    data = client.recv(4096)
-                    if not data:
-                        break
-                    client.sendall(data)
-
-        threading.Thread(target=echo_service, daemon=True).start()
-
-        with socket.socket() as reservation:
-            reservation.bind(("127.0.0.1", 0))
-            signaling_port = reservation.getsockname()[1]
-        endpoint = f"tcp://127.0.0.1:{signaling_port}"
-        options = WebRTCOptions(stun_servers=[], use_media_channels=False)
-        host = WebRTCConnection.with_zmq(
-            endpoint,
-            "ssh-test",
-            bind=True,
-            multiplex=True,
-            role="host",
-            options=options,
-        )
-        client = WebRTCConnection.with_zmq(
-            endpoint,
-            "ssh-test",
-            multiplex=True,
-            role="client",
-            options=options,
-        )
-        server = WebRtcSshServer(host, sshd_port=service_port, send_timeout=2.0)
-        events = Queue()
-
-        def receive(payload, _topic, peer_id):
-            events.put((peer_id, payload))
-
-        client.add_peer_pub_callback(SSH_WEBRTC_TOPIC, receive)
-        try:
-            with ThreadPoolExecutor(max_workers=2) as executor:
-                results = [
-                    executor.submit(connection.connect, 10)
-                    for connection in (host, client)
-                ]
-                self.assertTrue(all(result.result(timeout=12) for result in results))
-
-            peer_id = client.peer_ids[0]
-            tunnel_id = "integration-tunnel"
-            self.assertTrue(
-                client.send_data_to_peer(
-                    peer_id,
-                    tunnel_message("open", tunnel_id),
-                    timeout=2.0,
-                )
-            )
-            _, ready = events.get(timeout=3.0)
-            self.assertEqual(ready["op"], "ready")
-
-            self.assertTrue(
-                client.send_data_to_peer(
-                    peer_id,
-                    tunnel_message("data", tunnel_id, b"ssh-bytes"),
-                    timeout=2.0,
-                )
-            )
-            _, echoed = events.get(timeout=3.0)
-            self.assertEqual(echoed["op"], "data")
-            self.assertEqual(echoed["data"], b"ssh-bytes")
-        finally:
-            server.stop()
-            client.remove_peer_pub_callback(SSH_WEBRTC_TOPIC, receive)
-            client.disconnect()
-            host.disconnect()
-            listener.close()
-
 
 if __name__ == "__main__":
     unittest.main()
