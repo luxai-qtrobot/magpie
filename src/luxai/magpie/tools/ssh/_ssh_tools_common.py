@@ -154,3 +154,29 @@ def build_proxy_command(prog: str, node_id: str, extra_args: list) -> str:
     """Build a ProxyCommand string for use in ~/.ssh/config or -o ProxyCommand=."""
     parts = [prog, "--proxy"] + extra_args + [node_id]
     return " ".join(_quote_arg(p) for p in parts)
+
+
+def build_ssh_invocation(proxy_command: str, node_id: str, ssh_args: list) -> list:
+    """Build an OpenSSH command without interpreting OpenSSH options.
+
+    Arguments before an optional ``--`` are passed unchanged before the
+    destination. Arguments after it become the remote command. This remains
+    compatible with platform-specific and future OpenSSH options.
+    """
+    args = list(ssh_args)
+    if "--" in args:
+        separator = args.index("--")
+        options = args[:separator]
+        command = args[separator + 1:]
+    else:
+        options = args
+        command = []
+
+    return [
+        "ssh",
+        "-o",
+        f"ProxyCommand={proxy_command}",
+        *options,
+        node_id,
+        *command,
+    ]

@@ -45,6 +45,7 @@ from luxai.magpie.tools.ssh._ssh_tools_common import (
 
 def _run_proxy(uri: str, node_id: str, mqtt_params: dict | None, timeout: float) -> None:
     """Proxy mode: bridge stdin/stdout ↔ MQTT stream (called by ssh as ProxyCommand)."""
+    Logger.set_output_stream(sys.stderr)
     session_ulid = get_uinque_id()
     up   = mqtt_up_topic(node_id, session_ulid)
     down = mqtt_down_topic(node_id, session_ulid)

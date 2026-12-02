@@ -858,8 +858,43 @@ magpie-audio-player-webrtc  my-node /audio  --signaling mqtt://mqtt.example.com:
 ### SSH Tools
 
 ```bash
-pip install "luxai-magpie[mqtt]"
+pip install "luxai-magpie[mqtt,webrtc]"
 ```
+
+MAGPIE carries the OpenSSH byte stream without replacing SSH itself. Passwords,
+keys, host verification, terminals, forwarding, `scp`, `rsync`, and VS Code
+Remote SSH therefore continue to use standard OpenSSH behavior.
+
+#### SSH over WebRTC
+
+WebRTC connects peers directly when possible and falls back to TURN, while an
+authenticated signaling service controls access to the private robot session.
+No public SSH port or robot IP is required.
+
+```bash
+# Remote server
+magpie-ssh-server-webrtc my-robot \
+    --signaling https://cloud.example/private/signal \
+    --http-headers @/etc/magpie/peer-headers.json --ice-config auto
+
+# Client
+magpie-ssh-webrtc \
+    --signaling https://cloud.example/private/signal \
+    --http-header "Authorization: Bearer PEER_API_KEY" \
+    --ice-config auto my-robot -l robot
+
+# Remote command: separate it from OpenSSH options with --
+magpie-ssh-webrtc \
+    --signaling https://cloud.example/private/signal \
+    --http-headers @headers.json --ice-config auto my-robot -- uname -a
+```
+
+Each tunnel is routed only to its originating WebRTC peer and applies bounded
+data-channel backpressure for file transfers. See
+[SSH over WebRTC](docs/ssh-webrtc.md) for ProxyCommand, forwarding, `scp`,
+`rsync`, and VS Code configuration.
+
+#### SSH over MQTT
 
 SSH over MQTT — tunnel a full SSH session through any MQTT broker. No port forwarding or public IP required; the machine just needs outbound access to the broker.
 

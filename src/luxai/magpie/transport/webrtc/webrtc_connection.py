@@ -22,6 +22,7 @@ Architecture overview
 """
 
 import asyncio
+import concurrent.futures
 import ipaddress
 import threading
 from queue import Queue
@@ -690,6 +691,71 @@ class _PeerWebRTCConnection:
             self._loop.call_soon_threadsafe(self._data_channel.send, payload)
         except Exception as e:
             Logger.warning(f"WebRTCConnection({self._peer_id}): send_data failed: {e}")
+
+    def send_data_blocking(
+        self,
+        msg: dict,
+        timeout: float = 10.0,
+        max_buffered_amount: int = 1024 * 1024,
+    ) -> bool:
+        """Send after applying data-channel backpressure.
+
+        This is intended for reliable byte streams such as SSH and file
+        transfers. Regular MAGPIE publishers keep using non-blocking
+        ``send_data`` semantics.
+        """
+        channel = self._data_channel
+        loop = self._loop
+        if (
+            self._closing
+            or channel is None
+            or channel.readyState != "open"
+            or loop is None
+            or not loop.is_running()
+        ):
+            return False
+        payload = self._serializer.serialize(msg)
+
+        async def _send_when_ready():
+            deadline = loop.time() + timeout
+            while channel.bufferedAmount > max_buffered_amount:
+                if self._closing or channel.readyState != "open":
+                    return False
+                if loop.time() >= deadline:
+                    return False
+                await asyncio.sleep(0.005)
+            channel.send(payload)
+            return True
+
+        try:
+            running_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            running_loop = None
+        if running_loop is loop:
+            try:
+                if channel.bufferedAmount > max_buffered_amount:
+                    return False
+                channel.send(payload)
+                return True
+            except Exception as exc:
+                Logger.debug(
+                    f"WebRTCConnection({self._peer_id}): "
+                    f"blocking send failed: {exc}"
+                )
+                return False
+
+        future = asyncio.run_coroutine_threadsafe(_send_when_ready(), loop)
+        try:
+            return bool(future.result(timeout=timeout + 1.0))
+        except concurrent.futures.TimeoutError:
+            future.cancel()
+            return False
+        except Exception as exc:
+            Logger.debug(
+                f"WebRTCConnection({self._peer_id}): "
+                f"blocking send failed: {exc}"
+            )
+            return False
 
     # ------------------------------------------------------------------
     # Internal: asyncio loop

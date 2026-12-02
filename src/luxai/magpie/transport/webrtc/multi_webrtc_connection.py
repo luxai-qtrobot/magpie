@@ -73,6 +73,17 @@ class _OriginQueue:
         self._queue.put_nowait(message)
 
 
+class _OriginCallback:
+    """Attach the source peer ID to an incoming publication callback."""
+
+    def __init__(self, callback, remote_peer_id: str):
+        self._callback = callback
+        self._remote_peer_id = remote_peer_id
+
+    def __call__(self, payload, topic):
+        self._callback(payload, topic, self._remote_peer_id)
+
+
 class WebRTCConnection:
     """Share publishers, readers and RPC services across WebRTC peers.
 
@@ -109,6 +120,8 @@ class WebRTCConnection:
         self._lock = threading.RLock()
         self._peers: Dict[str, _PeerWebRTCConnection] = {}
         self._pub_callbacks = {}
+        self._peer_pub_callbacks = {}
+        self._peer_pub_wrappers = {}
         self._video_callbacks = {}
         self._audio_callbacks = {}
         self._rpc_services = {}
@@ -186,6 +199,7 @@ class WebRTCConnection:
             self._peers.clear()
             self._rpc_origins.clear()
             self._restart_ids.clear()
+            self._peer_pub_wrappers.clear()
         for peer in peers:
             try:
                 peer.disconnect()
@@ -334,6 +348,9 @@ class WebRTCConnection:
         for rid, origin in list(self._rpc_origins.items()):
             if origin == peer_id:
                 del self._rpc_origins[rid]
+        for key in list(self._peer_pub_wrappers):
+            if key[0] == peer_id:
+                del self._peer_pub_wrappers[key]
 
     def _on_peer_state(self, connected: bool) -> None:
         if connected:
@@ -404,6 +421,11 @@ class WebRTCConnection:
         for topic, callbacks in self._pub_callbacks.items():
             for callback in callbacks:
                 peer.add_pub_callback(topic, callback)
+        for topic, callbacks in self._peer_pub_callbacks.items():
+            for callback in callbacks:
+                wrapper = _OriginCallback(callback, remote)
+                self._peer_pub_wrappers[(remote, topic, callback)] = wrapper
+                peer.add_pub_callback(topic, wrapper)
         for topic, callbacks in self._video_callbacks.items():
             for callback in callbacks:
                 peer.add_video_callback(topic, callback)
@@ -439,6 +461,27 @@ class WebRTCConnection:
         for peer in self._iter_peers():
             peer.send_data(message)
 
+    def send_data_to_peer(
+        self,
+        peer_id: str,
+        message: dict,
+        timeout: Optional[float] = None,
+    ) -> bool:
+        """Send a data-channel message to exactly one connected peer.
+
+        Passing a timeout enables bounded backpressure, which is useful for
+        reliable byte streams. Without a timeout, sending remains non-blocking.
+        """
+        with self._lock:
+            peer = self._peers.get(peer_id)
+            ready = peer is not None and self._peer_ready(peer)
+        if not ready:
+            return False
+        if timeout is None:
+            peer.send_data(message)
+            return True
+        return peer.send_data_blocking(message, timeout=timeout)
+
     def send_media_frame(self, message: dict) -> None:
         for peer in self._iter_peers():
             peer.send_media_frame(message)
@@ -460,6 +503,30 @@ class WebRTCConnection:
                 callbacks.remove(callback)
             for peer in self._peers.values():
                 peer.remove_pub_callback(topic, callback)
+
+    def add_peer_pub_callback(self, topic: str, callback: Callable) -> None:
+        """Receive publications with the originating peer ID appended."""
+        with self._lock:
+            callbacks = self._peer_pub_callbacks.setdefault(topic, [])
+            if callback in callbacks:
+                return
+            callbacks.append(callback)
+            for remote, peer in self._peers.items():
+                wrapper = _OriginCallback(callback, remote)
+                self._peer_pub_wrappers[(remote, topic, callback)] = wrapper
+                peer.add_pub_callback(topic, wrapper)
+
+    def remove_peer_pub_callback(self, topic: str, callback: Callable) -> None:
+        with self._lock:
+            callbacks = self._peer_pub_callbacks.get(topic, [])
+            if callback in callbacks:
+                callbacks.remove(callback)
+            for remote, peer in self._peers.items():
+                wrapper = self._peer_pub_wrappers.pop(
+                    (remote, topic, callback), None
+                )
+                if wrapper is not None:
+                    peer.remove_pub_callback(topic, wrapper)
 
     def add_video_callback(self, topic: str, callback: Callable) -> None:
         with self._lock:
