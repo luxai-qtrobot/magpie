@@ -124,11 +124,46 @@ magpie-read-webrtc demo /robot/state --signaling http://127.0.0.1:8000/signal
 magpie-write-webrtc demo /robot/state '{"count":1}' --signaling http://127.0.0.1:8000/signal
 ```
 
-Use `--http-headers @headers.json` on both commands if the host requires
-authentication. The file must be a JSON object of string headers, for example
-`{"Authorization":"Bearer TOKEN"}`. `--timeout` sets the HTTP request timeout;
-the default is 10 seconds. CLI headers are fixed for the life of the process.
-For expiring tokens or custom HTTP clients, use the Python API below.
+If the host requires authentication, pass a header directly:
+
+```bash
+magpie-read-webrtc demo /robot/state \
+    --signaling https://cloud.example/private/signal \
+    --http-header "Authorization: Bearer PEER_API_KEY"
+```
+
+`--http-header` is repeatable. The existing `--http-headers JSON|@FILE` option
+remains available for a JSON object such as
+`{"Authorization":"Bearer PEER_API_KEY"}`. When both forms define the same
+header, the direct `--http-header` value wins, case-insensitively.
+
+Use `--ice-config auto` when the HTTP service supplies per-session STUN/TURN
+credentials. MAGPIE derives `/ice/{session}` from a signaling URL ending in
+`/signal`, and `/private/ice/{session}` from one ending in `/private/signal`.
+The same HTTP headers are sent to signaling and ICE endpoints. Fresh ICE
+credentials are fetched for every new or reconnected WebRTC peer:
+
+```bash
+magpie-video-viewer-webrtc robot-camera /camera/color/image \
+    --role client \
+    --signaling https://cloud.example/private/signal \
+    --http-header "Authorization: Bearer PEER_API_KEY" \
+    --ice-config auto
+```
+
+For a separate or nonstandard ICE service, pass an explicit URL instead. The
+optional `{session_id}` placeholder is URL-encoded at runtime:
+
+```bash
+--ice-config "https://ice.example/config/{session_id}"
+```
+
+`--webrtc-options JSON|@FILE` continues to configure codecs, media behavior,
+ICE policy, and other WebRTC settings. Explicit `stun_servers` or
+`turn_servers` in that option override the fetched lists. `--timeout` sets the
+HTTP signaling and ICE request timeout; the default is 10 seconds. CLI headers
+are fixed for the life of the process. For expiring authentication tokens or
+custom HTTP clients, use the Python API below.
 
 ```python
 from luxai.magpie.transport.webrtc import WebRTCConnection

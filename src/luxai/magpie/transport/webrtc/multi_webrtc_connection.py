@@ -8,6 +8,7 @@ import asyncio
 import threading
 import time
 import uuid
+from dataclasses import replace
 from typing import Callable, Dict, List, Mapping, Optional
 
 from luxai.magpie.serializer.msgpack_serializer import MsgpackSerializer
@@ -86,6 +87,7 @@ class WebRTCConnection:
         *,
         reconnect: bool = False,
         options: Optional[WebRTCOptions] = None,
+        ice_servers_provider: Optional[Callable[[], tuple]] = None,
         role: str = "mesh",
     ):
         if not _AIORTC_AVAILABLE:
@@ -96,6 +98,7 @@ class WebRTCConnection:
         self._signaler = signaler
         self._reconnect = reconnect
         self._options = options or WebRTCOptions()
+        self._ice_servers_provider = ice_servers_provider
         if role not in ("mesh", "host", "client"):
             raise ValueError("role must be 'mesh', 'host', or 'client'")
         self._role = role
@@ -214,26 +217,41 @@ class WebRTCConnection:
     def with_mqtt(
         cls, broker_url: str, session_id: str, *, client_id=None,
         timeout: float = 10.0, mqtt_options=None, reconnect: bool = False,
-        options: Optional[WebRTCOptions] = None, role: str = "mesh",
+        options: Optional[WebRTCOptions] = None,
+        ice_servers_provider: Optional[Callable[[], tuple]] = None,
+        role: str = "mesh",
     ) -> "WebRTCConnection":
         from .webrtc_signaler import MqttSignaler
         signaler = MqttSignaler(
             broker_url, session_id, client_id=client_id,
             timeout=timeout, options=mqtt_options,
         )
-        return cls(signaler, reconnect=reconnect, options=options, role=role)
+        return cls(
+            signaler,
+            reconnect=reconnect,
+            options=options,
+            ice_servers_provider=ice_servers_provider,
+            role=role,
+        )
 
     @classmethod
     def with_zmq(
         cls, endpoint: str, session_id: str, *, bind: bool = False,
         reconnect: bool = False, options: Optional[WebRTCOptions] = None,
+        ice_servers_provider: Optional[Callable[[], tuple]] = None,
         role: str = "mesh", multiplex: bool = False,
     ) -> "WebRTCConnection":
         from .webrtc_signaler import ZmqSignaler
         signaler = ZmqSignaler(endpoint, session_id, bind=bind, multiplex=multiplex)
         if options is None:
             options = WebRTCOptions(stun_servers=[])
-        return cls(signaler, reconnect=reconnect, options=options, role=role)
+        return cls(
+            signaler,
+            reconnect=reconnect,
+            options=options,
+            ice_servers_provider=ice_servers_provider,
+            role=role,
+        )
 
     @classmethod
     def with_http(
@@ -242,7 +260,9 @@ class WebRTCConnection:
         headers_provider: Optional[Callable[[], Mapping[str, str]]] = None,
         http_client=None, poll_wait: float = 20.0,
         request_timeout: float = 10.0, reconnect: bool = False,
-        options: Optional[WebRTCOptions] = None, role: str = "mesh",
+        options: Optional[WebRTCOptions] = None,
+        ice_servers_provider: Optional[Callable[[], tuple]] = None,
+        role: str = "mesh",
     ) -> "WebRTCConnection":
         from .http_signaler import HttpSignaler
         signaler = HttpSignaler(
@@ -253,7 +273,13 @@ class WebRTCConnection:
             register_on_init=False,
         )
         try:
-            return cls(signaler, reconnect=reconnect, options=options, role=role)
+            return cls(
+                signaler,
+                reconnect=reconnect,
+                options=options,
+                ice_servers_provider=ice_servers_provider,
+                role=role,
+            )
         except Exception:
             signaler.disconnect()
             raise
@@ -348,8 +374,16 @@ class WebRTCConnection:
                     peer = None
                 if peer is None:
                     adapter = _PeerSignaler(self, remote)
+                    peer_options = self._options
+                    if self._ice_servers_provider is not None:
+                        stun_servers, turn_servers = self._ice_servers_provider()
+                        peer_options = replace(
+                            self._options,
+                            stun_servers=list(stun_servers),
+                            turn_servers=list(turn_servers),
+                        )
                     peer = _PeerWebRTCConnection(
-                        adapter, reconnect=False, options=self._options,
+                        adapter, reconnect=False, options=peer_options,
                         peer_id=self._peer_id, on_state_change=self._on_peer_state,
                         loop=self._loop,
                     )

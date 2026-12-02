@@ -269,7 +269,10 @@ class WebRtcStreamWriter(StreamWriter):
             arr = np.repeat(arr.reshape(arr.shape[0], arr.shape[1], 1), 3, axis=2)
 
         # av expects RGB; our frames are typically BGR — convert
-        elif getattr(frame, "pixel_format", "BGR").upper().startswith("BGR"):
+        elif (
+            fmt in ("raw", "")
+            and getattr(frame, "pixel_format", "BGR").upper().startswith("BGR")
+        ):
             arr = arr[:, :, ::-1].copy()
 
         return av.VideoFrame.from_ndarray(arr, format="rgb24")

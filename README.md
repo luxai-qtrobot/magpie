@@ -823,7 +823,15 @@ pip install "luxai-magpie[webrtc,mqtt]"
 
 Both peers use the same `session_id`. Use `--signaling mqtt://...`, `--signaling http://...` or `https://...` for an HTTP relay, or `--signaling tcp://...` for ZMQ (add `--bind` on one side). MQTT signaling needs the separate `[mqtt]` extra.
 
-For an HTTP relay, pass its base URL, including the mounted `/signal` prefix. All seven WebRTC tools accept fixed authentication headers through `--http-headers '{"Authorization":"Bearer TOKEN"}'` or `--http-headers @headers.json`. See [HTTP signaling](docs/webrtc-http-signaling.md) for the relay setup.
+For an HTTP relay, pass its base URL, including the mounted `/signal` prefix. All seven WebRTC tools accept authentication headers through repeatable `--http-header "Name: value"` arguments or the existing `--http-headers JSON|@FILE` option. Use `--ice-config auto` when the signaling service also provides per-session ICE credentials at `/ice/{session}` or `/private/ice/{session}`. See [HTTP signaling](docs/webrtc-http-signaling.md) for details.
+
+```bash
+magpie-video-viewer-webrtc robot-camera /camera/color/image \
+    --role client \
+    --signaling https://cloud.example/private/signal \
+    --http-header "Authorization: Bearer PEER_API_KEY" \
+    --ice-config auto
+```
 
 **`magpie-write-webrtc` / `magpie-read-webrtc`**:
 ```bash

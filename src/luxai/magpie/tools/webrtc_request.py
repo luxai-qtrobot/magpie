@@ -23,7 +23,14 @@ except ImportError:
     sys.exit(1)
 
 from luxai.magpie.utils.logger import Logger
-from luxai.magpie.tools._webrtc_tools_common import build_signaler, webrtc_options_type, build_webrtc_options, http_headers_type
+from luxai.magpie.tools._webrtc_tools_common import (
+    add_http_ice_arguments,
+    build_signaler,
+    build_webrtc_options,
+    http_headers_type,
+    prepare_http_ice,
+    webrtc_options_type,
+)
 from luxai.magpie.tools._mqtt_tools_common import mqtt_params_type
 
 
@@ -84,6 +91,7 @@ def main():
     parser.add_argument("--http-headers", type=http_headers_type, default=None,
                         metavar="JSON|@FILE",
                         help="HTTP signaling request headers as JSON or @file.json.")
+    add_http_ice_arguments(parser)
     parser.add_argument("--webrtc-options", type=webrtc_options_type, default=None,
                         metavar="JSON|@FILE",
                         help="WebRTC options (TURN servers, codecs, …) as JSON or @file.json.")
@@ -94,14 +102,16 @@ def main():
 
     args = parser.parse_args()
     Logger.set_level("DEBUG" if args.verbose else "INFO")
+    http_headers, ice_servers_provider = prepare_http_ice(args)
 
     signaler = build_signaler(args.signaling, args.session_id,
                               client_id="magpie-webrtc-req",
                               timeout=args.timeout, bind=args.bind, multiplex=args.zmq_multiplex,
                               mqtt_params=args.mqtt_params,
-                              http_headers=args.http_headers)
+                              http_headers=http_headers)
     conn = WebRTCConnection(signaler=signaler, reconnect=True, role=args.role,
-                            options=build_webrtc_options(args.webrtc_options, args.signaling))
+                            options=build_webrtc_options(args.webrtc_options, args.signaling),
+                            ice_servers_provider=ice_servers_provider)
     client: Optional[WebRTCRpcRequester] = None
     try:
         conn.connect()

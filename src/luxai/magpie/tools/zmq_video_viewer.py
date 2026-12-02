@@ -61,12 +61,12 @@ class ZmqVideoViewer(SinkNode):
                 # ESP32 camera RGB565 is high-byte first; OpenCV expects low-byte first.
                 packed = np.frombuffer(frame.data, np.uint8).reshape(frame.height, frame.width, 2)
                 image = cv2.cvtColor(packed[:, :, ::-1].copy(), cv2.COLOR_BGR5652BGR)
-            elif pixel_format in ("RGB", "RGB888"):
+            elif pixel_format in ("RGB", "RGB8", "RGB888"):
                 rgb = np.frombuffer(frame.data, np.uint8).reshape(frame.height, frame.width, 3)
                 image = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
             elif pixel_format in ("GRAY", "GRAYSCALE"):
                 image = np.frombuffer(frame.data, np.uint8).reshape(frame.height, frame.width)
-            elif pixel_format in ("", "BGR", "BGR888"):
+            elif pixel_format in ("", "BGR", "BGR8", "BGR888"):
                 image = np.frombuffer(frame.data, np.uint8).reshape(frame.height, frame.width, frame.channels)
             else:
                 Logger.warning(f"{self.name} unsupported raw pixel format: {pixel_format}")

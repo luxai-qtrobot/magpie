@@ -4,6 +4,9 @@ import argparse
 import json
 import sys
 from typing import Optional
+from urllib.error import HTTPError, URLError
+from urllib.parse import quote, urlsplit, urlunsplit
+from urllib.request import Request, urlopen
 
 from luxai.magpie.utils.logger import Logger
 
@@ -64,6 +67,163 @@ def http_headers_type(raw: str) -> dict:
             "--http-headers must be a JSON object of string header names and values"
         )
     return headers
+
+
+def http_header_type(raw: str) -> tuple[str, str]:
+    """Parse one curl-style ``Name: value`` HTTP header."""
+    if "\r" in raw or "\n" in raw or ":" not in raw:
+        raise argparse.ArgumentTypeError(
+            "--http-header must use the form 'Name: value'"
+        )
+    name, value = raw.split(":", 1)
+    name = name.strip()
+    value = value.strip()
+    if not name:
+        raise argparse.ArgumentTypeError("--http-header name cannot be empty")
+    return name, value
+
+
+def merge_http_headers(
+    headers: Optional[dict], direct_headers: Optional[list[tuple[str, str]]]
+) -> dict:
+    """Merge HTTP headers case-insensitively; direct values take precedence."""
+    result = dict(headers or {})
+    for name, value in direct_headers or []:
+        existing = next(
+            (known for known in result if known.lower() == name.lower()), None
+        )
+        if existing is not None:
+            del result[existing]
+        result[name] = value
+    return result
+
+
+def ice_config_type(raw: str) -> str:
+    """Accept ``auto`` or an explicit HTTP(S) ICE-configuration URL."""
+    raw = raw.strip()
+    if raw.lower() == "auto":
+        return "auto"
+    parsed = urlsplit(raw)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise argparse.ArgumentTypeError(
+            "--ice-config must be 'auto' or an http(s) URL"
+        )
+    return raw
+
+
+def add_http_ice_arguments(parser: argparse.ArgumentParser) -> None:
+    """Add the shared direct-header and dynamic-ICE CLI arguments."""
+    parser.add_argument(
+        "--http-header",
+        action="append",
+        type=http_header_type,
+        default=[],
+        metavar="NAME:VALUE",
+        help="HTTP header for signaling and ICE requests; repeat as needed.",
+    )
+    parser.add_argument(
+        "--ice-config",
+        type=ice_config_type,
+        default=None,
+        metavar="AUTO|URL",
+        help=(
+            "Fetch STUN/TURN settings from an ICE endpoint. 'auto' derives "
+            "the endpoint from HTTP signaling; an explicit URL supports "
+            "separate services."
+        ),
+    )
+
+
+def _ice_config_url(value: str, signaling_url: str, session_id: str) -> str:
+    encoded_session = quote(session_id, safe="")
+    if value != "auto":
+        return value.replace("{session_id}", encoded_session)
+
+    parsed = urlsplit(signaling_url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise ValueError("--ice-config auto requires HTTP(S) signaling")
+    path = parsed.path.rstrip("/")
+    if path.endswith("/private/signal"):
+        path = path[: -len("/private/signal")] + "/private/ice"
+    elif path.endswith("/signal"):
+        path = path[: -len("/signal")] + "/ice"
+    else:
+        raise ValueError(
+            "cannot derive ICE endpoint: signaling URL must end with "
+            "/signal or /private/signal; provide an explicit URL instead"
+        )
+    return urlunsplit(
+        (parsed.scheme, parsed.netloc, f"{path}/{encoded_session}", "", "")
+    )
+
+
+def build_ice_servers_provider(
+    ice_config: Optional[str],
+    signaling_url: str,
+    session_id: str,
+    http_headers: Optional[dict],
+    timeout: float,
+    webrtc_options: Optional[dict] = None,
+):
+    """Build a callback that obtains fresh ICE servers for every peer link."""
+    if not ice_config:
+        return None
+    url = _ice_config_url(ice_config, signaling_url, session_id)
+    local = webrtc_options or {}
+
+    def load():
+        request = Request(
+            url,
+            headers={"Accept": "application/json", **(http_headers or {})},
+        )
+        try:
+            with urlopen(request, timeout=timeout) as response:  # noqa: S310
+                payload = json.load(response)
+        except HTTPError as exc:
+            raise RuntimeError(
+                f"ICE configuration request failed with HTTP {exc.code}"
+            ) from exc
+        except (URLError, TimeoutError, json.JSONDecodeError) as exc:
+            raise RuntimeError(f"ICE configuration request failed: {exc}") from exc
+
+        if not isinstance(payload, dict):
+            raise RuntimeError("ICE configuration response must be a JSON object")
+        stun_servers = payload.get("stunServers", payload.get("stun_servers", []))
+        turn_servers = payload.get("turnServers", payload.get("turn_servers", []))
+        if "stun_servers" in local:
+            stun_servers = local["stun_servers"]
+        if "turn_servers" in local:
+            turn_servers = local["turn_servers"]
+        if not isinstance(stun_servers, list) or not all(
+            isinstance(value, str) and value for value in stun_servers
+        ):
+            raise RuntimeError("ICE configuration contains invalid STUN servers")
+        if not isinstance(turn_servers, list) or not all(
+            isinstance(value, dict) and isinstance(value.get("url"), str)
+            for value in turn_servers
+        ):
+            raise RuntimeError("ICE configuration contains invalid TURN servers")
+
+        parsed = build_webrtc_options(
+            {"stun_servers": stun_servers, "turn_servers": turn_servers}
+        )
+        return parsed.stun_servers, parsed.turn_servers
+
+    return load
+
+
+def prepare_http_ice(args):
+    """Resolve HTTP headers and a provider that refreshes ICE per peer link."""
+    headers = merge_http_headers(args.http_headers, args.http_header)
+    provider = build_ice_servers_provider(
+        args.ice_config,
+        args.signaling,
+        args.session_id,
+        headers,
+        args.timeout,
+        args.webrtc_options,
+    )
+    return headers, provider
 
 
 def build_webrtc_options(d: Optional[dict], signaling_url: str = ""):
