@@ -61,6 +61,7 @@ class MqttRpcRequester(RpcRequester):
         ack_timeout: float = 2.0,
         qos: Optional[int] = None,
         schema=None,
+        reply_topic_prefix: Optional[str] = None,
     ):
         """
         Args:
@@ -73,11 +74,28 @@ class MqttRpcRequester(RpcRequester):
                          (default 2.0).  Should be less than the total call timeout.
             qos: QoS override for both publish and subscribe. Falls back to
                  the connection defaults.
+            reply_topic_prefix: Optional namespace for private reply topics.
+                When omitted, the original ``magpie/rpc/<client>/...`` layout
+                is retained. A supplied prefix creates
+                ``<prefix>:<requester-id>:rep`` topics, allowing brokers to
+                enforce session-scoped publish and subscribe permissions.
         """
         self._connection = connection
         self._serializer = serializer or MsgpackSerializer()
         self.ack_timeout = ack_timeout
         self._qos = qos
+
+        if reply_topic_prefix is not None:
+            reply_topic_prefix = reply_topic_prefix.strip().rstrip(":/")
+            if (
+                not reply_topic_prefix
+                or any(char.isspace() for char in reply_topic_prefix)
+                or "+" in reply_topic_prefix
+                or "#" in reply_topic_prefix
+            ):
+                raise ValueError(
+                    "reply_topic_prefix must be a concrete MQTT topic prefix"
+                )
 
         # Derive topics
         svc = service_name.lstrip("/")
@@ -86,7 +104,11 @@ class MqttRpcRequester(RpcRequester):
         # Unique reply topic per requester instance to avoid cross-talk when
         # multiple requesters share the same MqttConnection (same client_id).
         _instance_id = get_uinque_id()[:12]
-        self._rep_topic = f"magpie/rpc/{connection.client_id}/{_instance_id}/rep"
+        self._rep_topic = (
+            f"{reply_topic_prefix}:{_instance_id}:rep"
+            if reply_topic_prefix
+            else f"magpie/rpc/{connection.client_id}/{_instance_id}/rep"
+        )
 
         # Pending call registry
         self._pending_lock = threading.Lock()

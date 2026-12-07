@@ -400,6 +400,28 @@ class TestMqttRpcRequester(unittest.TestCase):
         self.assertEqual(req["payload"], {"value": 21})
         broker.join(timeout=2.0)
 
+    def test_namespaced_reply_topic(self):
+        requester = MqttRpcRequester(
+            self.conn,
+            service_name="magpie:sessions:esp32-1:mcp",
+            reply_topic_prefix="magpie:sessions:esp32-1:replies",
+        )
+        try:
+            self.assertRegex(
+                requester._rep_topic,
+                r"^magpie:sessions:esp32-1:replies:[A-Za-z0-9]+:rep$",
+            )
+        finally:
+            requester.close()
+
+    def test_reply_topic_prefix_rejects_wildcards(self):
+        with self.assertRaises(ValueError):
+            MqttRpcRequester(
+                self.conn,
+                service_name="service",
+                reply_topic_prefix="magpie:sessions:+:replies",
+            )
+
     def test_basic_rpc_round_trip(self):
         broker = self._simulate_broker({"answer": 99})
         result = self.requester.call({"q": "hello"}, timeout=3.0)
