@@ -1,3 +1,4 @@
+import base64
 import json
 from typing import Callable
 
@@ -11,6 +12,16 @@ def _to_text(value) -> str:
     if isinstance(value, (dict, list)):
         return json.dumps(value)
     return str(value)
+
+
+def _is_tool_result(value) -> bool:
+    """Return whether *value* is an already-formed MCP CallToolResult."""
+    return (
+        isinstance(value, dict)
+        and isinstance(value.get("content"), list)
+        and all(isinstance(item, dict) and isinstance(item.get("type"), str)
+                for item in value["content"])
+    )
 
 
 class McpSchema(JsonRpcSchema):
@@ -98,6 +109,21 @@ class McpSchema(JsonRpcSchema):
             "output_schema": None,
         }
 
+    @staticmethod
+    def image_result(data, mime_type: str = "image/jpeg", text: str = None) -> dict:
+        """Build a native MCP image result from encoded image bytes or base64."""
+        if isinstance(data, str):
+            encoded = data
+        elif isinstance(data, (bytes, bytearray, memoryview)):
+            encoded = base64.b64encode(bytes(data)).decode("ascii")
+        else:
+            raise TypeError("image data must be encoded bytes or a base64 string")
+
+        content = [{"type": "image", "data": encoded, "mimeType": mime_type}]
+        if text:
+            content.append({"type": "text", "text": text})
+        return {"content": content, "isError": False}
+
     # ------------------------------------------------------------------
     # Registration — tracks user methods as tools
     # ------------------------------------------------------------------
@@ -174,6 +200,10 @@ class McpSchema(JsonRpcSchema):
             }
         try:
             result = entry["func"](**(arguments or {}))
+            if _is_tool_result(result):
+                response = dict(result)
+                response.setdefault("isError", False)
+                return response
             response = {
                 "content": [{"type": "text", "text": _to_text(result)}],
                 "isError": False,

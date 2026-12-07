@@ -426,6 +426,18 @@ class TestMcpSchema(unittest.TestCase):
         self.assertFalse(resp["result"]["isError"])
         self.assertIn("shoulder", resp["result"]["content"][0]["text"])
 
+    def test_tools_call_preserves_native_image_result(self):
+        schema = McpSchema()
+        schema.register("capture", lambda: McpSchema.image_result(b"\xff\xd8"))
+        resp = schema.dispatch(self._req("tools/call", {"name": "capture"}))
+        result = resp["result"]
+        self.assertFalse(result["isError"])
+        self.assertEqual(result["content"][0], {
+            "type": "image",
+            "data": "/9g=",
+            "mimeType": "image/jpeg",
+        })
+
     def test_tools_call_no_args(self):
         resp = self.schema.dispatch(self._req("tools/call", {"name": "robot.home"}))
         self.assertFalse(resp["result"]["isError"])

@@ -660,6 +660,16 @@ while True:
         break
 ```
 
+Tool handlers may return a native MCP result instead of plain text. For an
+encoded image, `McpSchema.image_result()` creates the standard MCP image
+content block:
+
+```python
+@schema.method()
+def capture():
+    return McpSchema.image_result(jpeg_bytes, "image/jpeg")
+```
+
 #### Agent / cloud side — call tools with FastMCP Client
 
 ```python
