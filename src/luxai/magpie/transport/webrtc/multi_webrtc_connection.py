@@ -40,6 +40,7 @@ class _PeerSignaler(WebRtcSignaler):
         message = self._owner._serializer.deserialize(payload)
         message["to_peer_id"] = self._remote_peer_id
         message["role"] = self._owner._role
+        message["stream_subscriptions"] = True
         self._owner._signaler.publish(self._owner._serializer.serialize(message))
 
     def subscribe(self, callback: Callable[[bytes], None]) -> None:
@@ -124,6 +125,7 @@ class WebRTCConnection:
         self._peer_pub_wrappers = {}
         self._video_callbacks = {}
         self._audio_callbacks = {}
+        self._stream_topics = ()
         self._rpc_services = {}
         self._rpc_reply_callbacks = {}
         self._rpc_origins = {}
@@ -304,6 +306,7 @@ class WebRTCConnection:
             "role": self._role,
             "audio_topics": self._options.audio_topics,
             "video_topics": self._options.video_topics,
+            "stream_subscriptions": True,
         }
 
     def _discovery_loop(self) -> None:
@@ -352,10 +355,30 @@ class WebRTCConnection:
             if key[0] == peer_id:
                 del self._peer_pub_wrappers[key]
 
-    def _on_peer_state(self, connected: bool) -> None:
+    def _on_peer_state(self, peer, connected: bool) -> None:
         if connected:
-            self._ever_connected = True
-            self._connected_event.set()
+            with self._lock:
+                self._send_stream_topics(peer)
+                self._ever_connected = True
+                self._connected_event.set()
+
+    def _send_stream_topics(self, peer: _PeerWebRTCConnection) -> None:
+        if peer._remote_stream_topics is not None and self._peer_ready(peer):
+            peer.send_data({"type": "stream_subscriptions", "topics": self._stream_topics})
+
+    def _update_stream_topics(self) -> None:
+        """Send the current topic set when the first or last reader changes."""
+        topics = tuple(sorted({
+            topic
+            for callback_map in (self._pub_callbacks, self._peer_pub_callbacks,
+                                 self._audio_callbacks, self._video_callbacks)
+            for topic, callbacks in callback_map.items()
+            if callbacks and topic
+        }))
+        if topics != self._stream_topics:
+            self._stream_topics = topics
+            for peer in self._peers.values():
+                self._send_stream_topics(peer)
 
     def _on_signal_message(self, payload: bytes) -> None:
         old_peer = None
@@ -401,12 +424,18 @@ class WebRTCConnection:
                         )
                     peer = _PeerWebRTCConnection(
                         adapter, reconnect=False, options=peer_options,
-                        peer_id=self._peer_id, on_state_change=self._on_peer_state,
+                        peer_id=self._peer_id,
+                        on_state_change=lambda connected: self._on_peer_state(peer, connected),
                         loop=self._loop, role=self._role,
                     )
+                    if message.get("stream_subscriptions") is True:
+                        peer._remote_stream_topics = frozenset()
                     self._peers[remote] = peer
                     self._register_on_peer(peer, remote)
                     peer.start()
+                elif message.get("stream_subscriptions") is True and peer._remote_stream_topics is None:
+                    peer._remote_stream_topics = frozenset()
+                    self._send_stream_topics(peer)
                 peer._signaler.deliver(payload)
         except Exception as exc:
             Logger.warning(f"WebRTCConnection: signaling dispatch failed: {exc}")
@@ -437,9 +466,20 @@ class WebRTCConnection:
         for rid, callback in self._rpc_reply_callbacks.items():
             peer.register_rpc_reply(rid, callback)
 
-    def _iter_peers(self):
+    def _iter_peers(self, *, stream_topic=None):
         with self._lock:
-            return tuple(peer for peer in self._peers.values() if self._peer_ready(peer))
+            return tuple(
+                peer for peer in self._peers.values()
+                if self._peer_ready(peer) and (
+                    stream_topic is None
+                    or peer._remote_stream_topics is None
+                    or stream_topic in peer._remote_stream_topics
+                )
+            )
+
+    def has_stream_subscribers(self, topic: str) -> bool:
+        """Whether a connected peer wants this topic or uses legacy streaming."""
+        return bool(self._iter_peers(stream_topic=topic))
 
     @staticmethod
     def _peer_ready(peer: _PeerWebRTCConnection) -> bool:
@@ -495,6 +535,7 @@ class WebRTCConnection:
             self._pub_callbacks.setdefault(topic, []).append(callback)
             for peer in self._peers.values():
                 peer.add_pub_callback(topic, callback)
+            self._update_stream_topics()
 
     def remove_pub_callback(self, topic: str, callback: Callable) -> None:
         with self._lock:
@@ -503,6 +544,7 @@ class WebRTCConnection:
                 callbacks.remove(callback)
             for peer in self._peers.values():
                 peer.remove_pub_callback(topic, callback)
+            self._update_stream_topics()
 
     def add_peer_pub_callback(self, topic: str, callback: Callable) -> None:
         """Receive publications with the originating peer ID appended."""
@@ -515,6 +557,7 @@ class WebRTCConnection:
                 wrapper = _OriginCallback(callback, remote)
                 self._peer_pub_wrappers[(remote, topic, callback)] = wrapper
                 peer.add_pub_callback(topic, wrapper)
+            self._update_stream_topics()
 
     def remove_peer_pub_callback(self, topic: str, callback: Callable) -> None:
         with self._lock:
@@ -527,12 +570,14 @@ class WebRTCConnection:
                 )
                 if wrapper is not None:
                     peer.remove_pub_callback(topic, wrapper)
+            self._update_stream_topics()
 
     def add_video_callback(self, topic: str, callback: Callable) -> None:
         with self._lock:
             self._video_callbacks.setdefault(topic, []).append(callback)
             for peer in self._peers.values():
                 peer.add_video_callback(topic, callback)
+            self._update_stream_topics()
 
     def remove_video_callback(self, topic: str, callback: Callable) -> None:
         with self._lock:
@@ -541,12 +586,14 @@ class WebRTCConnection:
                 callbacks.remove(callback)
             for peer in self._peers.values():
                 peer.remove_video_callback(topic, callback)
+            self._update_stream_topics()
 
     def add_audio_callback(self, topic: str, callback: Callable) -> None:
         with self._lock:
             self._audio_callbacks.setdefault(topic, []).append(callback)
             for peer in self._peers.values():
                 peer.add_audio_callback(topic, callback)
+            self._update_stream_topics()
 
     def remove_audio_callback(self, topic: str, callback: Callable) -> None:
         with self._lock:
@@ -555,6 +602,7 @@ class WebRTCConnection:
                 callbacks.remove(callback)
             for peer in self._peers.values():
                 peer.remove_audio_callback(topic, callback)
+            self._update_stream_topics()
 
     def add_rpc_service(self, service: str, queue) -> None:
         with self._lock:

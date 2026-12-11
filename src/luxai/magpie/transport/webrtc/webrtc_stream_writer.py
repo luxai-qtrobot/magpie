@@ -39,13 +39,18 @@ class WebRtcStreamWriter(StreamWriter):
         self,
         connection: WebRTCConnection,
         queue_size: int = 10,
+        *,
+        respect_subscriptions: bool = False,
     ):
         """
         Args:
             connection: Shared ``WebRTCConnection`` instance.
             queue_size: Size of the internal write-ahead queue.
+            respect_subscriptions: Route only to peers subscribed to the topic
+                and to legacy peers that do not advertise subscriptions.
         """
         self._connection = connection
+        self._respect_subscriptions = respect_subscriptions
 
         super().__init__(name="WebRtcStreamWriter", queue_size=queue_size)
         Logger.debug("WebRtcStreamWriter: ready.")
@@ -59,13 +64,18 @@ class WebRtcStreamWriter(StreamWriter):
         from luxai.magpie.frames.audio import AudioFrameRaw
 
         if isinstance(data, ImageFrameRaw):
-            for peer in self._connection._iter_peers():
+            for peer in self._stream_peers(topic):
                 self._write_video(data, topic, peer)
         elif isinstance(data, AudioFrameRaw):
-            for peer in self._connection._iter_peers():
+            for peer in self._stream_peers(topic):
                 self._write_audio(data, topic, peer)
         else:
             self._write_data(data, topic)
+
+    def _stream_peers(self, topic: str):
+        if self._respect_subscriptions:
+            return self._connection._iter_peers(stream_topic=topic)
+        return self._connection._iter_peers()
 
     def _transport_close(self):
         # Connection is shared — closing the writer does not disconnect.
@@ -182,11 +192,16 @@ class WebRtcStreamWriter(StreamWriter):
         from luxai.magpie.frames.frame import Frame
         if isinstance(data, Frame):
             data = data.to_dict()
-        self._connection.send_data({
+        message = {
             "type":    "pub",
             "topic":   topic,
             "payload": data,
-        })
+        }
+        if self._respect_subscriptions:
+            for peer in self._stream_peers(topic):
+                peer.send_data(message)
+        else:
+            self._connection.send_data(message)
 
     # ------------------------------------------------------------------
     # Frame conversion helpers

@@ -371,6 +371,8 @@ class _PeerWebRTCConnection:
         # Remote peer's topic lists (learned from offer/answer messages)
         self._remote_audio_topics: List[str] = []
         self._remote_video_topics: List[str] = []
+        # None means the remote peer uses legacy broadcast streaming.
+        self._remote_stream_topics: Optional[frozenset[str]] = None
         # Counters for mapping incoming on_track events to topics (by arrival order)
         self._audio_recv_idx: int = 0
         self._video_recv_idx: int = 0
@@ -1111,7 +1113,13 @@ class _PeerWebRTCConnection:
 
         msg_type = msg.get("type")
 
-        if msg_type == "pub":
+        if msg_type == "stream_subscriptions":
+            topics = msg.get("topics")
+            if (self._remote_stream_topics is not None and isinstance(topics, list)
+                    and all(isinstance(topic, str) and topic for topic in topics)):
+                self._remote_stream_topics = frozenset(topics)
+
+        elif msg_type == "pub":
             topic = msg.get("topic", "")
             payload = msg.get("payload")
             with self._routing_lock:
